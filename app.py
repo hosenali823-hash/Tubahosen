@@ -264,15 +264,38 @@ def delete_library_app(app_id: int, user: str = Depends(require_login)):
         pass
     return {"ok": True}
 
-@app.get("/api/{job}/file")
-def read_file(job: str, path: str, user: str = Depends(require_login)):
-    decoded = ROOT / job / "decoded"
+TEXT_EXTENSIONS = {".xml", ".txt", ".json", ".html", ".htm", ".css", ".js", ".smali", ".properties", ".yml", ".yaml", ".gradle", ".cfg", ".ini", ".md", ".csv", ".xml.orig"}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".9.png"}
+
+def decoded_target(job: str, path: str):
+    decoded = (ROOT / job / "decoded").resolve()
     target = (decoded / path).resolve()
     if decoded not in target.parents or not target.is_file():
         raise HTTPException(404, "File not found")
+    return target
+
+@app.get("/api/{job}/file")
+def read_file(job: str, path: str, user: str = Depends(require_login)):
+    target = decoded_target(job, path)
     if target.stat().st_size > 2_000_000:
-        raise HTTPException(413, "ফাইলটি টেক্সট প্রিভিউয়ের জন্য বড়")
-    return {"path": path, "content": target.read_text(errors="replace")}
+        raise HTTPException(413, "ফাইলটি ২ MB-এর বেশি; Download বা Replace ব্যবহার করুন")
+    if target.suffix.lower() not in TEXT_EXTENSIONS and not target.name.endswith(".9.png"):
+        raise HTTPException(415, "এটি Text ফাইল নয়। Preview/Download অথবা Replace ব্যবহার করুন।")
+    return {"path": path, "content": target.read_text(errors="replace"), "size": target.stat().st_size}
+
+@app.get("/api/{job}/raw")
+def raw_file(job: str, path: str, user: str = Depends(require_login)):
+    target = decoded_target(job, path)
+    return FileResponse(target, filename=target.name)
+
+@app.post("/api/{job}/replace")
+async def replace_file(job: str, path: str, file: UploadFile = File(...), user: str = Depends(require_login)):
+    target = decoded_target(job, path)
+    data = await file.read()
+    if len(data) > 25 * 1024 * 1024:
+        raise HTTPException(413, "একটি ফাইল সর্বোচ্চ ২৫ MB হতে পারবে")
+    target.write_bytes(data)
+    return {"ok": True, "path": path, "size": len(data), "message": "ফাইল Replace হয়েছে"}
 
 @app.post("/api/{job}/text")
 async def save_text(job: str, payload: dict, user: str = Depends(require_login)):
@@ -283,6 +306,8 @@ async def save_text(job: str, payload: dict, user: str = Depends(require_login))
         raise HTTPException(404, "File not found")
     if target.stat().st_size > 2_000_000:
         raise HTTPException(413, "File too large")
+    if target.suffix.lower() not in TEXT_EXTENSIONS:
+        raise HTTPException(415, "এটি Text ফাইল নয়; Replace ব্যবহার করুন।")
     target.write_text(str(payload.get("content", "")), encoding="utf-8")
     return {"ok": True}
 
