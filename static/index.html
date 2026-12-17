@@ -1,5 +1,113 @@
+
 <!DOCTYPE html>
-<html>
-<head><title>APK Backend</title></head>
-<body><h1>APK Control Center Backend Ready</h1></body>
+<html lang="bn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>APK Control Center</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101827;color:#fff;font-family:Arial,sans-serif;padding:18px}
+header{font-size:23px;font-weight:bold;margin:12px 0 22px}
+.card{background:#1e293b;padding:18px;border-radius:13px;margin-bottom:16px}
+h3{margin-top:0}
+button{background:#2563eb;color:white;border:0;padding:12px 18px;border-radius:8px;font-size:15px;margin-top:12px}
+input{width:100%;padding:12px;margin-top:12px;border-radius:8px;border:0}
+#status{color:#fbbf24;white-space:pre-wrap}
+#files button{display:block;width:100%;text-align:left;background:#334155}
+textarea{width:100%;height:220px;margin-top:12px;background:#0f172a;color:#fff;padding:12px}
+</style>
+</head>
+<body>
+<header>📦 APK Control Center</header>
+
+<div class="card">
+<h3>Upload APK</h3>
+<input type="file" id="apk" accept=".apk">
+<button onclick="uploadAPK()">Upload APK</button>
+<p id="status">সার্ভার প্রস্তুত</p>
+</div>
+
+<div class="card">
+<h3>APK Information</h3>
+<p id="info">কোনো APK আপলোড করা হয়নি।</p>
+</div>
+
+<div class="card">
+<h3>Files</h3>
+<div id="files"></div>
+</div>
+
+<div class="card">
+<h3>File Editor</h3>
+<p id="filename">কোনো ফাইল নির্বাচন করা হয়নি।</p>
+<textarea id="editor" placeholder="ফাইলের লেখা এখানে দেখাবে"></textarea>
+<button onclick="saveFile()">Save File</button>
+<button onclick="buildAPK()">Build APK</button>
+</div>
+
+<script>
+let jobId="", currentPath="";
+
+async function api(url,options={}){
+ const response=await fetch(url,options);
+ if(!response.ok) throw new Error(await response.text());
+ return response.json();
+}
+
+async function uploadAPK(){
+ const file=document.getElementById("apk").files[0];
+ if(!file){alert("APK নির্বাচন করুন");return;}
+ document.getElementById("status").textContent="Uploading...";
+ const data=new FormData();
+ data.append("file",file);
+ try{
+  const result=await api("/api/upload",{method:"POST",body:data});
+  jobId=result.job;
+  document.getElementById("status").textContent="Upload সফল!";
+  document.getElementById("info").textContent="File: "+result.filename+" | Entries: "+result.entries;
+  document.getElementById("editor").value=result.manifest;
+  document.getElementById("filename").textContent="AndroidManifest.xml";
+  currentPath="AndroidManifest.xml";
+  const box=document.getElementById("files");
+  box.innerHTML="";
+  result.files.forEach(path=>{
+   const btn=document.createElement("button");
+   btn.textContent=path;
+   btn.onclick=()=>openFile(path);
+   box.appendChild(btn);
+  });
+ }catch(e){document.getElementById("status").textContent="Error: "+e.message;}
+}
+
+async function openFile(path){
+ try{
+  const data=await api("/api/"+jobId+"/file?path="+encodeURIComponent(path));
+  currentPath=path;
+  document.getElementById("filename").textContent=path;
+  document.getElementById("editor").value=data.content;
+ }catch(e){alert(e.message);}
+}
+
+async function saveFile(){
+ if(!jobId||!currentPath){alert("আগে ফাইল নির্বাচন করুন");return;}
+ try{
+  await api("/api/"+jobId+"/text",{
+   method:"POST",
+   headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({path:currentPath,content:document.getElementById("editor").value})
+  });
+  alert("File saved!");
+ }catch(e){alert(e.message);}
+}
+
+async function buildAPK(){
+ if(!jobId){alert("আগে APK Upload করুন");return;}
+ try{
+  const result=await api("/api/"+jobId+"/build",{method:"POST"});
+  location.href=result.download;
+ }catch(e){alert("Build Error: "+e.message);}
+}
+</script>
+</body>
 </html>
