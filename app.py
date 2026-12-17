@@ -1,4 +1,4 @@
-import os, shutil, subprocess, uuid, zipfile, secrets, sqlite3, hashlib, hmac, time, re
+import os, shutil, subprocess, uuid, zipfile, secrets, sqlite3, hashlib, hmac, time, re, xml.etree.ElementTree as ET
 from pathlib import Path, PurePosixPath
 from fastapi import FastAPI, UploadFile, File, HTTPException, Depends
 from fastapi.responses import FileResponse
@@ -231,7 +231,7 @@ async def upload(file: UploadFile = File(...), user: str = Depends(require_login
     files = [str(p.relative_to(decoded)) for p in decoded.rglob("*") if p.is_file()][:3000]
     return {"job": job, "filename": name, "bundle_type": kind, "apk_parts": candidates,
             "entries": len(entries), "manifest": manifest.read_text(errors="replace") if manifest.exists() else "",
-            "files": files, "notice": ("Single APK: Text Editor, Image/Asset Replace এবং Rebuild সুবিধা প্রস্তুত।" if ext == ".apk" else "Split APK/XAPK: ফাইল দেখা ও নির্বাচিত base APK decode করা হয়েছে; সম্পূর্ণ split rebuild সমর্থিত নয়।") }
+            "files": files, "notice": "Account Manager যুক্ত হয়েছে। Split bundle-এর সম্পূর্ণ rebuild এখনো যুক্ত হয়নি; শুধু নির্বাচিত base APK decode হয়েছে।"}
 
 @app.get("/api/apps")
 def list_rebuilt_apps(user: str = Depends(require_login)):
@@ -264,22 +264,87 @@ def delete_library_app(app_id: int, user: str = Depends(require_login)):
         pass
     return {"ok": True}
 
-TEXT_EXTENSIONS = {".xml", ".txt", ".json", ".html", ".htm", ".css", ".js", ".smali", ".properties", ".yml", ".yaml", ".gradle", ".cfg", ".ini", ".md", ".csv"}
-IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg"}
 
-def is_valid_text_file(target: Path) -> bool:
-    # Extension allow-list plus strict UTF-8 and NUL-byte checks prevents binary data
-    # (including compiled resources and DEX files) from being treated as editable text.
-    if target.suffix.lower() not in TEXT_EXTENSIONS or target.name.lower().endswith(".9.png"):
-        return False
+ANDROID_NS = "http://schemas.android.com/apk/res/android"
+ET.register_namespace("android", ANDROID_NS)
+def android_attr(name):
+    return "{" + ANDROID_NS + "}" + name
+
+def manifest_root(job):
+    decoded = ROOT / job / "decoded"
+    manifest = decoded / "AndroidManifest.xml"
+    if not manifest.is_file():
+        raise HTTPException(404, "AndroidManifest.xml পাওয়া যায়নি")
     try:
-        data = target.read_bytes()
-        if len(data) > 2_000_000 or b"\x00" in data:
-            return False
-        data.decode("utf-8")
-        return True
-    except (OSError, UnicodeDecodeError):
-        return False
+        return decoded, manifest, ET.parse(manifest).getroot()
+    except ET.ParseError as e:
+        raise HTTPException(400, f"Manifest পড়া যায়নি: {e}")
+
+def resolve_label(decoded, label):
+    if not label:
+        return ""
+    if label.startswith("@string/"):
+        key = label.split("/", 1)[1]
+        for f in (decoded / "res").glob("values*/strings.xml"):
+            try:
+                root = ET.parse(f).getroot()
+                for item in root.findall("string"):
+                    if item.get("name") == key:
+                        return "".join(item.itertext())
+            except Exception:
+                pass
+    return label
+
+@app.get("/api/{job}/metadata")
+def get_metadata(job: str, user: str = Depends(require_login)):
+    decoded, manifest, root = manifest_root(job)
+    app_node = root.find("application")
+    raw_label = app_node.get(android_attr("label"), "") if app_node is not None else ""
+    return {"package_name": root.get("package", ""),
+            "version_name": root.get(android_attr("versionName"), ""),
+            "version_code": root.get(android_attr("versionCode"), ""),
+            "app_label": resolve_label(decoded, raw_label),
+            "raw_label": raw_label,
+            "icon": app_node.get(android_attr("icon"), "") if app_node is not None else ""}
+
+class MetadataInput(BaseModel):
+    app_label: str
+    package_name: str
+    version_name: str = ""
+    version_code: str = ""
+
+@app.put("/api/{job}/metadata")
+def update_metadata(job: str, payload: MetadataInput, user: str = Depends(require_login)):
+    decoded, manifest, root = manifest_root(job)
+    label = payload.app_label.strip()
+    package = payload.package_name.strip()
+    version_name = payload.version_name.strip()
+    version_code = payload.version_code.strip()
+    if not label or len(label) > 150:
+        raise HTTPException(400, "App Name ১-১৫০ অক্ষরের হতে হবে")
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+", package):
+        raise HTTPException(400, "Package Name সঠিক নয়; যেমন com.example.app")
+    if version_code and (not version_code.isdigit() or int(version_code) < 1):
+        raise HTTPException(400, "Version Code ধনাত্মক পূর্ণসংখ্যা হতে হবে")
+    if len(version_name) > 50:
+        raise HTTPException(400, "Version Name সর্বোচ্চ ৫০ অক্ষর")
+    root.set("package", package)
+    if version_name:
+        root.set(android_attr("versionName"), version_name)
+    if version_code:
+        root.set(android_attr("versionCode"), version_code)
+    app_node = root.find("application")
+    if app_node is None:
+        raise HTTPException(400, "Manifest-এ application পাওয়া যায়নি")
+    # Set a literal label so it does not depend on a translated resource key.
+    app_node.set(android_attr("label"), label)
+    ET.indent(root, space="    ")
+    manifest.write_text(ET.tostring(root, encoding="unicode", xml_declaration=True), encoding="utf-8")
+    return {"ok": True, "message": "Metadata সংরক্ষণ হয়েছে", "package_name": package,
+            "app_label": label, "warning": "Package Name পরিবর্তনে কিছু অ্যাপের Smali বা deep-link reference-ও পরিবর্তন লাগতে পারে।"}
+
+TEXT_EXTENSIONS = {".xml", ".txt", ".json", ".html", ".htm", ".css", ".js", ".smali", ".properties", ".yml", ".yaml", ".gradle", ".cfg", ".ini", ".md", ".csv", ".xml.orig"}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".9.png"}
 
 def decoded_target(job: str, path: str):
     decoded = (ROOT / job / "decoded").resolve()
@@ -293,9 +358,13 @@ def read_file(job: str, path: str, user: str = Depends(require_login)):
     target = decoded_target(job, path)
     if target.stat().st_size > 2_000_000:
         raise HTTPException(413, "ফাইলটি ২ MB-এর বেশি; Download বা Replace ব্যবহার করুন")
-    if not is_valid_text_file(target):
-        raise HTTPException(415, "এটি সম্পাদনাযোগ্য Text ফাইল নয়। Binary ফাইল Text হিসেবে খোলা যাবে না; Download বা Replace ব্যবহার করুন।")
-    return {"path": path, "content": target.read_text(encoding="utf-8"), "size": target.stat().st_size}
+    if target.suffix.lower() not in TEXT_EXTENSIONS and not target.name.endswith(".9.png"):
+        raise HTTPException(415, "এটি Text ফাইল নয়। Preview/Download অথবা Replace ব্যবহার করুন।")
+    try:
+        content = target.read_bytes().decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        raise HTTPException(415, "ফাইলটি বৈধ UTF-8 Text নয়; Text Editor-এ Save করা যাবে না।")
+    return {"path": path, "content": content, "size": target.stat().st_size}
 
 @app.get("/api/{job}/raw")
 def raw_file(job: str, path: str, user: str = Depends(require_login)):
@@ -320,12 +389,13 @@ async def save_text(job: str, payload: dict, user: str = Depends(require_login))
         raise HTTPException(404, "File not found")
     if target.stat().st_size > 2_000_000:
         raise HTTPException(413, "File too large")
-    if not is_valid_text_file(target):
-        raise HTTPException(415, "এটি সম্পাদনাযোগ্য Text ফাইল নয়; Replace ব্যবহার করুন।")
-    content = str(payload.get("content", ""))
-    if "\x00" in content:
-        raise HTTPException(400, "Text-এ NUL byte থাকতে পারবে না।")
-    target.write_text(content, encoding="utf-8")
+    if target.suffix.lower() not in TEXT_EXTENSIONS:
+        raise HTTPException(415, "এটি Text ফাইল নয়; Replace ব্যবহার করুন।")
+    try:
+        target.read_bytes().decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        raise HTTPException(415, "ফাইলটি বৈধ UTF-8 Text নয়; Text Save বন্ধ।")
+    target.write_text(str(payload.get("content", "")), encoding="utf-8")
     return {"ok": True}
 
 @app.post("/api/{job}/build")
