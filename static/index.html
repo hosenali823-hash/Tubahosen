@@ -2,6 +2,7 @@
 <style>
 *{box-sizing:border-box}body{margin:0;padding:18px;background:#101827;color:white;font-family:Arial;max-width:900px;margin:auto}header{font-size:24px;font-weight:bold;margin:12px 0 22px}.card{background:#1e293b;padding:18px;border-radius:13px;margin-bottom:16px}button{background:#2563eb;color:white;border:0;padding:12px 16px;border-radius:8px;margin:8px 6px 0 0;font-size:15px}input{width:100%;padding:12px;margin-top:12px}textarea{width:100%;min-height:240px;background:#0f172a;color:white;padding:12px;margin-top:12px}#status,.notice{color:#fbbf24;white-space:pre-wrap;overflow-wrap:anywhere}#files button,.account button{display:block;width:100%;text-align:left;background:#334155;margin:6px 0}small{color:#cbd5e1}.account{border-top:1px solid #475569;padding:10px 0}.danger{background:#b91c1c}#files{max-height:420px;overflow:auto}#fileSearch{margin-bottom:10px}#preview{max-width:100%;max-height:300px;display:none;margin:12px auto;border:1px solid #475569;border-radius:8px} .toolbar{display:flex;gap:6px;flex-wrap:wrap}
 </style></head><body><header>📦 APK Control Center</header>
+<div class="card"><h3>🟢 Server Status</h3><p id="healthStatus" class="notice">সার্ভারের অবস্থা পরীক্ষা করা হচ্ছে...</p><button onclick="checkHealth()">Check Server Health</button></div>
 <div class="card"><h3>Import APK / Split APK</h3><input type="file" id="apk" accept=".apk,.apks,.xapk"><small>ফোন থেকে APK Extract করে নির্বাচন করুন।</small><br><button onclick="uploadAPK()">Upload / Import</button><p id="status">সার্ভার প্রস্তুত</p></div>
 <div class="card"><h3>App Information</h3><p id="info">কোনো অ্যাপ ইমপোর্ট করা হয়নি।</p><p id="parts"></p><p class="notice" id="notice"></p></div>
 <div class="card"><h3>🧾 APK Metadata Editor</h3><p><small>App Name, Package Name ও Version তথ্য পরিবর্তন করুন। শুধু Single APK-তে Rebuild সমর্থিত।</small></p>
@@ -23,13 +24,15 @@
 <div class="card"><h3>🔁 Old Server → Our Server</h3>
 <p><small>পুরোনো সার্ভারের পূর্ণ Base URL এবং আমাদের সার্ভারের Base URL দিন। পরিবর্তনের আগে APK-এর ব্যাকআপ রাখুন।</small></p>
 <label>Old Server URL</label><input id="oldServerUrl" type="url" placeholder="https://old-api.example.com">
-<label>Our Server URL</label><input id="newServerUrl" type="url" placeholder="https://your-server.example.com">
-<button onclick="replaceServerUrl()">Replace Server URL</button><p id="serverReplaceStatus" class="notice"></p><div id="serverReplaceResults"></div>
+<label>Our Server URL</label><input id="newServerUrl" type="url" value="https://apk-control-backend.onrender.com" placeholder="https://your-server.example.com">
+<button onclick="replaceServerUrl()">Replace Server URL</button><button onclick="restoreServerBackup()">Restore Original Backup</button><p id="serverReplaceStatus" class="notice"></p><div id="serverReplaceResults"></div>
 <p class="notice">এটি শুধু সমর্থিত UTF-8 Text ফাইলে হুবহু URL বদলায়। API-এর endpoint, request/response format, authentication, certificate pinning বা remote database স্বয়ংক্রিয়ভাবে স্থানান্তর করে না।</p></div>
 
 <div class="card"><h3>🔎 API / Config Inspector</h3><p><small>APK-এর Text ফাইল থেকে URL, কনফিগারেশন ও স্থানীয় database ফাইলের অবস্থান খুঁজে দেখবে। এটি read-only scan।</small></p><button onclick="inspectProject()">Scan API & Config</button><p id="inspectStatus" class="notice"></p><div id="inspectResults"></div></div>
 <script>
 let jobId="",currentPath="",allFiles=[];
+async function checkHealth(){const el=document.getElementById("healthStatus");el.textContent="পরীক্ষা চলছে...";try{const d=await api("/health");el.textContent=d.ok?"সার্ভার সচল: "+d.status:"সার্ভার সাড়া দিয়েছে, কিন্তু status অস্বাভাবিক";}catch(e){el.textContent="Health Check ব্যর্থ: "+e.message}}
+async function restoreServerBackup(){if(!jobId){alert("আগে APK Import করুন");return}if(!confirm("পরিবর্তনের আগে রাখা Backup থেকে ফাইলগুলো ফিরিয়ে দেবেন?"))return;const status=document.getElementById("serverReplaceStatus");try{const d=await api("/api/"+jobId+"/restore-server-backup",{method:"POST"});status.textContent=d.message+" মোট "+d.files_restored+"টি ফাইল Restore হয়েছে।"; }catch(e){status.textContent="Restore Error: "+e.message}}
 async function api(url,opt={}){let r=await fetch(url,opt);if(!r.ok)throw Error(await r.text());return r.json()}
 async function uploadAPK(){let f=document.getElementById("apk").files[0];if(!f){alert("APK/APKS/XAPK নির্বাচন করুন");return}document.getElementById("status").textContent="Import হচ্ছে...";let fd=new FormData();fd.append("file",f);try{let d=await api("/api/upload",{method:"POST",body:fd});jobId=d.job;document.getElementById("status").textContent="Import সফল!";document.getElementById("info").textContent="File: "+d.filename+" | Type: "+d.bundle_type+" | Entries: "+d.entries;document.getElementById("parts").textContent="APK parts: "+d.apk_parts.join(", ");document.getElementById("notice").textContent=d.notice;document.getElementById("editor").value=d.manifest;document.getElementById("filename").textContent="AndroidManifest.xml";currentPath="AndroidManifest.xml";allFiles=d.files||[];renderFiles(allFiles);openFile("AndroidManifest.xml");loadMetadata()}catch(e){document.getElementById("status").textContent="Error: "+e.message}}
 
@@ -101,6 +104,7 @@ async function deleteApp(id){
  if(!confirm("সার্ভার থেকে এই APK মুছে ফেলবেন?"))return;
  try{await api("/api/apps/"+id,{method:"DELETE"});loadApps()}catch(e){alert(e.message)}
 }
+checkHealth();
 loadAccounts();
 loadApps();
 </script></body></html>
