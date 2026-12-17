@@ -1,5 +1,6 @@
 import os, shutil, subprocess, uuid, zipfile, secrets, sqlite3, hashlib, hmac, time, re, xml.etree.ElementTree as ET
-from pathlib import Path, PurePosixPath
+from pathlib import Path
+from urllib.parse import urlparse, PurePosixPath
 from fastapi import FastAPI, UploadFile, File, HTTPException, Depends
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -437,3 +438,84 @@ def download(job: str, user: str = Depends(require_login)):
     if not p.exists():
         raise HTTPException(404, "আগে Build করুন")
     return FileResponse(p, filename="modified.apk", media_type="application/vnd.android.package-archive")
+
+
+# Read-only project inspector: discovers URL literals and likely config/database assets.
+@app.get("/api/{job}/inspect")
+def inspect_project(job: str, user: str = Depends(require_login)):
+    decoded = ROOT / job / "decoded"
+    if not decoded.is_dir():
+        raise HTTPException(404, "Imported project পাওয়া যায়নি")
+    allowed = {".xml", ".json", ".html", ".htm", ".js", ".ts", ".css", ".txt", ".properties", ".yaml", ".yml", ".smali", ".gradle", ".gradle", ".conf", ".ini"}
+    url_re = re.compile(r"https?://[^\s\"'<>\\)]+", re.I)
+    urls, configs, databases = set(), [], []
+    scanned = 0
+    for p in decoded.rglob("*"):
+        if not p.is_file():
+            continue
+        rel = str(p.relative_to(decoded)).replace("\\", "/")
+        low = rel.lower()
+        if p.suffix.lower() in {".db", ".sqlite", ".sqlite3"}:
+            databases.append({"path": rel, "size": p.stat().st_size})
+        if any(k in low for k in ("config", "setting", "environment", "firebase", "google-services")) or p.suffix.lower() in {".json", ".properties", ".yaml", ".yml", ".ini", ".conf"}:
+            configs.append({"path": rel, "size": p.stat().st_size})
+        if p.suffix.lower() not in allowed or p.stat().st_size > 1_000_000:
+            continue
+        try:
+            content = p.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        scanned += 1
+        for match in url_re.findall(content):
+            if len(urls) < 300:
+                urls.add(match.rstrip(".,;"))
+    return {"scanned_text_files": scanned, "api_urls": sorted(urls),
+            "config_files": sorted(configs, key=lambda x: x["path"])[:300],
+            "database_files": sorted(databases, key=lambda x: x["path"])[:100],
+            "notice": "এটি শুধু APK-এর ভেতরের ফাইল পরীক্ষা করে। বাইরের সার্ভার/ডেটাবেজে পরিবর্তন করে না।"}
+
+
+# Replace an explicitly supplied server base URL in supported decoded UTF-8 text files.
+@app.post("/api/{job}/replace-server")
+def replace_server_url(job: str, payload: dict, user: str = Depends(require_login)):
+    decoded = ROOT / job / "decoded"
+    if not decoded.is_dir():
+        raise HTTPException(404, "Imported project পাওয়া যায়নি")
+    old_url = str(payload.get("old_url", "")).strip().rstrip("/")
+    new_url = str(payload.get("new_url", "")).strip().rstrip("/")
+    def valid_base(value):
+        parsed = urlparse(value)
+        return (parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+                and not parsed.username and not parsed.password
+                and not any(ch.isspace() for ch in value))
+    if not valid_base(old_url) or not valid_base(new_url):
+        raise HTTPException(400, "পুরোনো ও নতুন সার্ভারের পূর্ণ http:// বা https:// URL দিন")
+    if old_url == new_url:
+        raise HTTPException(400, "দুটি URL একই")
+    allowed = {".xml", ".json", ".html", ".htm", ".js", ".ts", ".css", ".txt", ".properties", ".yaml", ".yml", ".smali", ".gradle", ".conf", ".ini"}
+    backup_root = ROOT / job / "server-replace-backups"
+    changed, total = [], 0
+    for f in decoded.rglob("*"):
+        if not f.is_file() or f.suffix.lower() not in allowed or f.stat().st_size > 2_000_000:
+            continue
+        try:
+            original = f.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        # Accept the exact base URL with or without a trailing slash.
+        updated = original.replace(old_url, new_url)
+        if old_url + "/" in original:
+            updated = updated.replace(old_url + "/", new_url + "/")
+        if updated != original:
+            rel = f.relative_to(decoded)
+            backup = backup_root / rel
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            if not backup.exists():
+                backup.write_text(original, encoding="utf-8")
+            f.write_text(updated, encoding="utf-8")
+            count = original.count(old_url)
+            total += count
+            changed.append({"path": str(rel).replace("\\", "/"), "replacements": count})
+    return {"changed_files": changed, "files_changed": len(changed), "replacements": total,
+            "backup_created": bool(changed),
+            "notice": "শুধু সমর্থিত UTF-8 Text ফাইলে হুবহু URL বদলানো হয়েছে। Native/encrypted/obfuscated code, server API compatibility বা remote database বদলায়নি।"}
