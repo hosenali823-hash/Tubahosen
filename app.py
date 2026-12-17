@@ -444,10 +444,13 @@ def read_file(job: str, path: str, user: str = Depends(require_login)):
     target = decoded_target(job, path)
     if target.stat().st_size > 2_000_000:
         raise HTTPException(413, "ফাইলটি ২ MB-এর বেশি; Download বা Replace ব্যবহার করুন")
-    if target.suffix.lower() not in TEXT_EXTENSIONS and not target.name.endswith(".9.png"):
+    if target.suffix.lower() not in TEXT_EXTENSIONS:
         raise HTTPException(415, "এটি Text ফাইল নয়। Preview/Download অথবা Replace ব্যবহার করুন।")
     try:
-        content = target.read_bytes().decode("utf-8", errors="strict")
+        raw = target.read_bytes()
+        if b"\x00" in raw:
+            raise UnicodeDecodeError("utf-8", raw, 0, 1, "NUL byte indicates binary data")
+        content = raw.decode("utf-8", errors="strict")
     except UnicodeDecodeError:
         raise HTTPException(415, "ফাইলটি বৈধ UTF-8 Text নয়; Text Editor-এ Save করা যাবে না।")
     return {"path": path, "content": content, "size": target.stat().st_size}
@@ -463,8 +466,22 @@ async def replace_file(job: str, path: str, file: UploadFile = File(...), user: 
     data = await file.read()
     if len(data) > 25 * 1024 * 1024:
         raise HTTPException(413, "একটি ফাইল সর্বোচ্চ ২৫ MB হতে পারবে")
+    suffix = target.suffix.lower()
+    rel = target.relative_to((ROOT / job / "decoded").resolve()).as_posix()
+    is_image = suffix in IMAGE_EXTENSIONS or target.name.lower().endswith(".9.png")
+    is_asset = rel.startswith(("assets/", "res/drawable", "res/mipmap", "res/raw/"))
+    if not (is_image or is_asset):
+        raise HTTPException(415, "শুধু Image অথবা অনুমোদিত Asset ফাইল Replace করা যাবে।")
+    if file.filename and Path(file.filename).suffix.lower() != suffix:
+        raise HTTPException(415, "Replace ফাইলের extension আগের ফাইলের সঙ্গে মিলতে হবে।")
+    # Keep a recoverable copy before replacing any binary/image asset.
+    backup_dir = ROOT / job / "replace-backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    backup_name = f"{time.time_ns()}-{target.name}.bak"
+    shutil.copy2(target, backup_dir / backup_name)
     target.write_bytes(data)
-    return {"ok": True, "path": path, "size": len(data), "message": "ফাইল Replace হয়েছে"}
+    return {"ok": True, "path": path, "size": len(data), "backup": backup_name,
+            "message": "Asset Replace হয়েছে; আগের ফাইল Backup-এ রাখা হয়েছে।"}
 
 @app.post("/api/{job}/text")
 async def save_text(job: str, payload: dict, user: str = Depends(require_login)):
@@ -478,7 +495,10 @@ async def save_text(job: str, payload: dict, user: str = Depends(require_login))
     if target.suffix.lower() not in TEXT_EXTENSIONS:
         raise HTTPException(415, "এটি Text ফাইল নয়; Replace ব্যবহার করুন।")
     try:
-        target.read_bytes().decode("utf-8", errors="strict")
+        raw = target.read_bytes()
+        if b"\x00" in raw:
+            raise UnicodeDecodeError("utf-8", raw, 0, 1, "NUL byte indicates binary data")
+        raw.decode("utf-8", errors="strict")
     except UnicodeDecodeError:
         raise HTTPException(415, "ফাইলটি বৈধ UTF-8 Text নয়; Text Save বন্ধ।")
     target.write_text(str(payload.get("content", "")), encoding="utf-8")
