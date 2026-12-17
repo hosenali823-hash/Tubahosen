@@ -13,11 +13,6 @@ ROOT.mkdir(parents=True, exist_ok=True)
 DB = ROOT / "accounts.db"
 security = HTTPBasic()
 app = FastAPI(title="APK Control Center")
-
-@app.get("/health")
-def health_check():
-    # Public, non-sensitive uptime check; no account or filesystem details exposed.
-    return {"ok": True, "service": "APK Control Center", "status": "healthy"}
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 def db():
@@ -116,6 +111,91 @@ def safe_extract(zf, dest):
 @app.get("/")
 def home(user: str = Depends(require_login)):
     return FileResponse("static/index.html")
+
+class NewAppInput(BaseModel):
+    app_name: str
+    package_name: str
+    version_name: str = "1.0"
+
+@app.get("/api/build-status")
+def build_status(user: str = Depends(require_login)):
+    tools = {name: shutil.which(name) is not None for name in ("java", "apktool", "aapt", "apksigner")}
+    keystore = Path(os.getenv("APK_KEYSTORE", "/opt/keys/release.jks"))
+    configured = bool(os.getenv("APK_KEY_ALIAS") and os.getenv("APK_KEY_PASSWORD") and keystore.is_file())
+    return {"tools": tools, "keystore_configured": configured,
+            "ready": all(tools.values()) and configured,
+            "message": "Build environment প্রস্তুত" if all(tools.values()) and configured else "APK Build-এর জন্য apktool, aapt, apksigner, Java এবং Keystore environment variable সেট করতে হবে।"}
+
+@app.post("/api/create-app")
+def create_new_app(payload: NewAppInput, user: str = Depends(require_login)):
+    app_name = payload.app_name.strip()
+    package = payload.package_name.strip()
+    version_name = payload.version_name.strip() or "1.0"
+    if not app_name or len(app_name) > 100:
+        raise HTTPException(400, "App Name 1-100 অক্ষরের হতে হবে")
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+", package):
+        raise HTTPException(400, "Package Name সঠিক নয়; যেমন com.example.hello")
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,40}", version_name):
+        raise HTTPException(400, "Version Name-এ শুধু অক্ষর, সংখ্যা, dot, underscore ও hyphen ব্যবহার করুন")
+    job = uuid.uuid4().hex[:12]
+    folder = ROOT / job
+    decoded = folder / "decoded"
+    package_path = decoded / "smali" / Path(*package.split("."))
+    (decoded / "res" / "values").mkdir(parents=True, exist_ok=True)
+    package_path.mkdir(parents=True, exist_ok=True)
+    manifest = f'''<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{package}" android:versionCode="1" android:versionName="{version_name}">
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="28" />
+    <application android:label="{app_name}" android:allowBackup="true">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>'''
+    (decoded / "AndroidManifest.xml").write_text(manifest, encoding="utf-8")
+    smali = f''' .class public L{package.replace('.', '/')}/MainActivity;
+.super Landroid/app/Activity;
+
+.method public constructor <init>()V
+    .locals 0
+    invoke-direct {{p0}}, Landroid/app/Activity;-><init>()V
+    return-void
+.end method
+
+.method protected onCreate(Landroid/os/Bundle;)V
+    .locals 2
+    invoke-super {{p0, p1}}, Landroid/app/Activity;->onCreate(Landroid/os/Bundle;)V
+    new-instance v0, Landroid/widget/TextView;
+    invoke-direct {{v0, p0}}, Landroid/widget/TextView;-><init>(Landroid/content/Context;)V
+    const-string v1, "Hello World!"
+    invoke-virtual {{v0, v1}}, Landroid/widget/TextView;->setText(Ljava/lang/CharSequence;)V
+    invoke-virtual {{p0, v0}}, Landroid/app/Activity;->setContentView(Landroid/view/View;)V
+    return-void
+.end method
+''' .lstrip()
+    (package_path / "MainActivity.smali").write_text(smali, encoding="utf-8")
+    (decoded / "apktool.yml").write_text(f'''version: 2.9.3
+apkFileName: {package.split('.')[-1]}.apk
+isFrameworkApk: false
+usesFramework:
+  ids:
+  - 1
+sdkInfo:
+  minSdkVersion: '21'
+  targetSdkVersion: '28'
+packageInfo:
+  forcedPackageId: '127'
+versionInfo:
+  versionCode: '1'
+  versionName: '{version_name}'
+''', encoding="utf-8")
+    return {"ok": True, "job": job, "filename": f"{package.split('.')[-1]}.apk", "bundle_type": "New Android app project", "entries": 3,
+            "apk_parts": ["New project"], "manifest": manifest,
+            "files": ["AndroidManifest.xml", "apktool.yml", f"smali/{'/'.join(package.split('.'))}/MainActivity.smali"],
+            "notice": "Hello World অ্যাপের project তৈরি হয়েছে। Rebuild & Sign APK চাপুন। সার্ভারে apktool, aapt, apksigner এবং Keystore কনফিগার থাকতে হবে।"}
 
 class AccountInput(BaseModel):
     username: str
@@ -524,26 +604,3 @@ def replace_server_url(job: str, payload: dict, user: str = Depends(require_logi
     return {"changed_files": changed, "files_changed": len(changed), "replacements": total,
             "backup_created": bool(changed),
             "notice": "শুধু সমর্থিত UTF-8 Text ফাইলে হুবহু URL বদলানো হয়েছে। Native/encrypted/obfuscated code, server API compatibility বা remote database বদলায়নি।"}
-
-
-@app.post("/api/{job}/restore-server-backup")
-def restore_server_backup(job: str, user: str = Depends(require_login)):
-    decoded = ROOT / job / "decoded"
-    backup_root = ROOT / job / "server-replace-backups"
-    if not decoded.is_dir():
-        raise HTTPException(404, "Imported project পাওয়া যায়নি")
-    if not backup_root.is_dir():
-        raise HTTPException(404, "কোনো Server URL backup পাওয়া যায়নি")
-    restored = []
-    for backup in backup_root.rglob("*"):
-        if not backup.is_file():
-            continue
-        rel = backup.relative_to(backup_root)
-        target = (decoded / rel).resolve()
-        if decoded.resolve() not in target.parents:
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(backup, target)
-        restored.append(str(rel).replace("\\", "/"))
-    return {"ok": True, "files_restored": len(restored), "restored_files": restored,
-            "message": "Backup থেকে আগের ফাইলগুলো ফিরিয়ে দেওয়া হয়েছে।"}
