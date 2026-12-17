@@ -40,7 +40,7 @@
 <p><small>সফলভাবে Rebuild হওয়া APK এখানে সার্ভারে সংরক্ষিত থাকবে।</small></p>
 <button onclick="loadApps()">Refresh My Apps</button><p id="libraryStatus" class="notice"></p><div id="myApps"></div></div>
 <div class="card"><h3>📁 Decoded Files — File Manager</h3><input id="fileSearch" placeholder="ফাইল খুঁজুন..." oninput="filterFiles()"><div id="files"></div><small>ফাইল নির্বাচন করলে নিচে Edit / Preview / Replace অপশন আসবে।</small></div>
-<div class="card"><h3>🛠️ Advanced File Editor</h3><p id="filename">কোনো ফাইল নির্বাচন করা হয়নি।</p><p id="fileMeta" class="notice"></p><img id="preview" alt="File preview"><textarea id="editor" placeholder="Text/XML/JSON/Smali ফাইলের লেখা এখানে দেখাবে"></textarea><div class="toolbar"><button id="saveTextBtn" onclick="saveFile()" disabled>Save Text</button><button onclick="downloadCurrent()">Download File</button><button onclick="document.getElementById('replaceInput').click()">Replace File</button><input type="file" id="replaceInput" hidden onchange="replaceCurrent()"><button onclick="buildAPK()">Rebuild & Sign APK</button></div><p class="notice">Binary ফাইল Text Editor-এ খোলা বা Save করা যাবে না। শুধু Image/Asset Replace করা যাবে; Replace-এর আগে পুরোনো ফাইল Backup হবে। Text Save শুধু বৈধ UTF-8 Text ফাইলের জন্য। Split APK/XAPK-এর পূর্ণ rebuild এখনো সমর্থিত নয়।</p></div>
+<div class="card"><h3>🛠️ Advanced File Editor</h3><p id="filename">কোনো ফাইল নির্বাচন করা হয়নি।</p><p id="fileMeta" class="notice"></p><img id="preview" alt="File preview"><textarea id="editor" placeholder="Text/XML/JSON/Smali ফাইলের লেখা এখানে দেখাবে"></textarea><div class="toolbar"><button id="saveTextBtn" onclick="saveFile()" disabled>Save Text</button><button onclick="downloadCurrent()">Download File</button><button onclick="document.getElementById('replaceInput').click()">Replace File</button><input type="file" id="replaceInput" hidden onchange="replaceCurrent()"><button onclick="buildAPK()">Rebuild & Sign APK</button></div><p class="notice">Binary ফাইল Text Editor-এ খোলা বা Save করা যাবে না। শুধু Image/Asset Replace করা যাবে; Replace-এর আগে পুরোনো ফাইল Backup হবে। Text Save শুধু বৈধ UTF-8 Text ফাইলের জন্য। Split APK/XAPK-এর পূর্ণ rebuild এখনো সমর্থিত নয়।</p><p id="buildResult" class="notice" aria-live="polite">Build-এর ফলাফল এখানে দেখাবে।</p></div>
 
 <div class="card"><h3>🔁 Old Server → Our Server</h3>
 <p><small>পুরোনো সার্ভারের পূর্ণ Base URL এবং আমাদের সার্ভারের Base URL দিন। পরিবর্তনের আগে APK-এর ব্যাকআপ রাখুন।</small></p>
@@ -52,11 +52,11 @@
 <div class="card"><h3>🔎 API / Config Inspector</h3><p><small>APK-এর Text ফাইল থেকে URL, কনফিগারেশন ও স্থানীয় database ফাইলের অবস্থান খুঁজে দেখবে। এটি read-only scan।</small></p><button onclick="inspectProject()">Scan API & Config</button><p id="inspectStatus" class="notice"></p><div id="inspectResults"></div></div>
 <script>
 let jobId="",currentPath="",allFiles=[];
-async function api(url,opt={}){let r=await fetch(url,opt);if(!r.ok)throw Error(await r.text());return r.json()}
+async function api(url,opt={}){let r=await fetch(url,opt);let raw=await r.text();let data;try{data=raw?JSON.parse(raw):{}}catch(_){data={detail:raw}}if(!r.ok)throw Error(data.detail||data.message||raw||("HTTP "+r.status));return data}
 async function checkBuildStatus(){
  const box=document.getElementById("buildSetupStatus");box.textContent="Build tools পরীক্ষা হচ্ছে...";
- try{const d=await api("/api/build-status");box.textContent=d.message+" | Tools: "+Object.entries(d.tools).map(([k,v])=>k+":"+(v?"OK":"Missing")).join(", ")+" | Keystore: "+(d.keystore_configured?"OK":"Missing");}
- catch(e){box.textContent="Check Error: "+e.message}
+ try{const d=await api("/api/build-status");const lines=Object.entries(d.tools).map(([k,v])=>k+": "+(v?"পাওয়া গেছে":"পাওয়া যায়নি"));lines.push("Keystore: "+(d.keystore_configured?"পাওয়া গেছে":"পাওয়া যায়নি"));lines.push("Build Ready: "+(d.ready?"হ্যাঁ":"না"));box.textContent=d.message+"\n"+lines.join("\n");}
+ catch(e){box.textContent="Build Status Error: "+e.message}
 }
 
 async function createNewApp(){
@@ -125,7 +125,19 @@ async function replaceCurrent(){let f=document.getElementById("replaceInput").fi
 async function generateKeystore(){const alias=document.getElementById("newKsAlias").value.trim();const password=document.getElementById("newKsPassword").value;const box=document.getElementById("generateKsStatus");if(password.length<12){box.textContent="কমপক্ষে 12 অক্ষরের Password দিন।";return}if(!confirm("নতুন signing key তৈরি করবেন? এই key-এর backup ও password হারালে ভবিষ্যতে এই key দিয়ে signed app update করা যাবে না।"))return;const fd=new FormData();fd.append("alias_input",alias);fd.append("password_input",password);box.textContent="Keystore তৈরি হচ্ছে...";try{const d=await api("/api/keystore/generate",{method:"POST",body:fd});document.getElementById("ksAlias").value=d.alias;document.getElementById("ksStorePassword").value=password;document.getElementById("ksKeyPassword").value=password;document.getElementById("newKsPassword").value="";box.textContent=d.message+" | "+d.filename+" | Alias: "+d.alias;checkBuildStatus()}catch(e){box.textContent="Generate Error: "+e.message}}
 function downloadKeystore(){location.href="/api/keystore/download"}
 async function uploadKeystore(){const f=document.getElementById("keystoreFile").files[0];if(!f){alert("আগে Keystore ফাইল নির্বাচন করুন");return}const fd=new FormData();fd.append("file",f);const box=document.getElementById("keystoreStatus");box.textContent="Keystore Upload হচ্ছে...";try{const d=await api("/api/keystore/upload",{method:"POST",body:fd});box.textContent=d.message+" | "+d.filename;document.getElementById("keystoreFile").value="";checkBuildStatus()}catch(e){box.textContent="Upload Error: "+e.message}}
-async function buildAPK(){if(!jobId){alert("আগে Create New App অথবা APK Import করুন");return}const fd=new FormData();fd.append("alias_input",document.getElementById("ksAlias").value.trim());fd.append("store_password_input",document.getElementById("ksStorePassword").value);fd.append("key_password_input",document.getElementById("ksKeyPassword").value);try{let d=await api("/api/"+jobId+"/build",{method:"POST",body:fd});document.getElementById("ksStorePassword").value="";document.getElementById("ksKeyPassword").value="";location.href=d.download}catch(e){alert("Build Error: "+e.message)}}
+async function buildAPK(){
+ const box=document.getElementById("buildResult");
+ if(!jobId){box.textContent="আগে Create New App অথবা Single APK Import করুন।";return}
+ const buttons=[...document.querySelectorAll('button[onclick="buildAPK()"]')];buttons.forEach(b=>b.disabled=true);
+ const fd=new FormData();fd.append("alias_input",document.getElementById("ksAlias").value.trim());fd.append("store_password_input",document.getElementById("ksStorePassword").value);fd.append("key_password_input",document.getElementById("ksKeyPassword").value);
+ box.textContent="১/২: APK Build হচ্ছে... অপেক্ষা করুন।";
+ try{const d=await api("/api/"+jobId+"/build",{method:"POST",body:fd});
+  document.getElementById("ksStorePassword").value="";document.getElementById("ksKeyPassword").value="";
+  box.textContent="২/২: APK সফলভাবে Build ও Sign হয়েছে। My Apps Library-তেও সংরক্ষিত হয়েছে। Download শুরু হচ্ছে...";
+  await checkBuildStatus();location.href=d.download;
+ }catch(e){box.textContent="Build ব্যর্থ: "+e.message;}
+ finally{buttons.forEach(b=>b.disabled=false)}
+}
 async function loadMetadata(){if(!jobId){alert("আগে Single APK Import করুন");return}try{let d=await api("/api/"+jobId+"/metadata");document.getElementById("metaLabel").value=d.app_label||"";document.getElementById("metaPackage").value=d.package_name||"";document.getElementById("metaVersionName").value=d.version_name||"";document.getElementById("metaVersionCode").value=d.version_code||"";document.getElementById("metadataStatus").textContent="Metadata লোড হয়েছে"}catch(e){document.getElementById("metadataStatus").textContent="Error: "+e.message}}
 async function saveMetadata(){if(!jobId){alert("আগে Single APK Import করুন");return}let payload={app_label:document.getElementById("metaLabel").value,package_name:document.getElementById("metaPackage").value,version_name:document.getElementById("metaVersionName").value,version_code:document.getElementById("metaVersionCode").value};try{let d=await api("/api/"+jobId+"/metadata",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});document.getElementById("metadataStatus").textContent=d.message+". "+d.warning;alert("Metadata Save হয়েছে। Rebuild করার আগে পরিবর্তনগুলো যাচাই করুন।")}catch(e){document.getElementById("metadataStatus").textContent="Error: "+e.message}}
 async function loadAccounts(){try{let d=await api("/api/accounts");let box=document.getElementById("accounts");box.innerHTML="";d.accounts.forEach(a=>{let div=document.createElement("div");div.className="account";let label=document.createElement("span");label.textContent="Username: "+a.username+" (ID "+a.id+")";let del=document.createElement("button");del.className="danger";del.textContent="Delete";del.onclick=()=>deleteAccount(a.id);div.append(label,del);box.appendChild(div)});document.getElementById("accountStatus").textContent=d.accounts.length+"টি Account";}catch(e){document.getElementById("accountStatus").textContent="Error: "+e.message}}
@@ -153,4 +165,5 @@ async function deleteApp(id){
 }
 loadAccounts();
 loadApps();
+checkBuildStatus();
 </script></body></html>
