@@ -19,10 +19,55 @@
 <button onclick="loadApps()">Refresh My Apps</button><p id="libraryStatus" class="notice"></p><div id="myApps"></div></div>
 <div class="card"><h3>📁 Decoded Files — File Manager</h3><input id="fileSearch" placeholder="ফাইল খুঁজুন..." oninput="filterFiles()"><div id="files"></div><small>ফাইল নির্বাচন করলে নিচে Edit / Preview / Replace অপশন আসবে।</small></div>
 <div class="card"><h3>🛠️ Advanced File Editor</h3><p id="filename">কোনো ফাইল নির্বাচন করা হয়নি।</p><p id="fileMeta" class="notice"></p><img id="preview" alt="File preview"><textarea id="editor" placeholder="Text/XML/JSON/Smali ফাইলের লেখা এখানে দেখাবে"></textarea><div class="toolbar"><button id="saveTextBtn" onclick="saveFile()" disabled>Save Text</button><button onclick="downloadCurrent()">Download File</button><button onclick="document.getElementById('replaceInput').click()">Replace File</button><input type="file" id="replaceInput" hidden onchange="replaceCurrent()"><button onclick="buildAPK()">Rebuild & Sign APK</button></div><p class="notice">Binary ফাইল সরাসরি Text হিসেবে সম্পাদনা করা যাবে না। Image/Asset Replace করা যাবে। Split APK/XAPK-এর পূর্ণ rebuild এখনো সমর্থিত নয়।</p></div>
+
+<div class="card"><h3>🔁 Old Server → Our Server</h3>
+<p><small>পুরোনো সার্ভারের পূর্ণ Base URL এবং আমাদের সার্ভারের Base URL দিন। পরিবর্তনের আগে APK-এর ব্যাকআপ রাখুন।</small></p>
+<label>Old Server URL</label><input id="oldServerUrl" type="url" placeholder="https://old-api.example.com">
+<label>Our Server URL</label><input id="newServerUrl" type="url" placeholder="https://your-server.example.com">
+<button onclick="replaceServerUrl()">Replace Server URL</button><p id="serverReplaceStatus" class="notice"></p><div id="serverReplaceResults"></div>
+<p class="notice">এটি শুধু সমর্থিত UTF-8 Text ফাইলে হুবহু URL বদলায়। API-এর endpoint, request/response format, authentication, certificate pinning বা remote database স্বয়ংক্রিয়ভাবে স্থানান্তর করে না।</p></div>
+
+<div class="card"><h3>🔎 API / Config Inspector</h3><p><small>APK-এর Text ফাইল থেকে URL, কনফিগারেশন ও স্থানীয় database ফাইলের অবস্থান খুঁজে দেখবে। এটি read-only scan।</small></p><button onclick="inspectProject()">Scan API & Config</button><p id="inspectStatus" class="notice"></p><div id="inspectResults"></div></div>
 <script>
 let jobId="",currentPath="",allFiles=[];
 async function api(url,opt={}){let r=await fetch(url,opt);if(!r.ok)throw Error(await r.text());return r.json()}
 async function uploadAPK(){let f=document.getElementById("apk").files[0];if(!f){alert("APK/APKS/XAPK নির্বাচন করুন");return}document.getElementById("status").textContent="Import হচ্ছে...";let fd=new FormData();fd.append("file",f);try{let d=await api("/api/upload",{method:"POST",body:fd});jobId=d.job;document.getElementById("status").textContent="Import সফল!";document.getElementById("info").textContent="File: "+d.filename+" | Type: "+d.bundle_type+" | Entries: "+d.entries;document.getElementById("parts").textContent="APK parts: "+d.apk_parts.join(", ");document.getElementById("notice").textContent=d.notice;document.getElementById("editor").value=d.manifest;document.getElementById("filename").textContent="AndroidManifest.xml";currentPath="AndroidManifest.xml";allFiles=d.files||[];renderFiles(allFiles);openFile("AndroidManifest.xml");loadMetadata()}catch(e){document.getElementById("status").textContent="Error: "+e.message}}
+
+
+async function replaceServerUrl(){
+ if(!jobId){alert("আগে নিজের/অনুমোদিত APK Import করুন");return}
+ const oldUrl=document.getElementById("oldServerUrl").value.trim();
+ const newUrl=document.getElementById("newServerUrl").value.trim();
+ if(!oldUrl||!newUrl){alert("দুটি Server URL দিন");return}
+ if(!confirm("নির্বাচিত APK-এর সমর্থিত Text ফাইলে পুরোনো URL বদলাবেন? আগে ব্যাকআপ রাখুন।"))return;
+ const status=document.getElementById("serverReplaceStatus"), box=document.getElementById("serverReplaceResults");
+ status.textContent="URL পরিবর্তন হচ্ছে...";box.innerHTML="";
+ try{
+  const d=await api("/api/"+jobId+"/replace-server",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({old_url:oldUrl,new_url:newUrl})});
+  status.textContent=d.replacements+"টি URL occurrence, "+d.files_changed+"টি ফাইলে পরিবর্তন হয়েছে।";
+  d.changed_files.forEach(f=>{const p=document.createElement("p");p.textContent=f.path+" — "+f.replacements+"টি";box.appendChild(p)});
+  const note=document.createElement("p");note.className="notice";note.textContent=d.notice;box.appendChild(note);
+  if(!d.replacements)status.textContent="কোনো হুবহু URL মেলেনি। Inspector দিয়ে পাওয়া URL কপি করে আবার দিন।";
+ }catch(e){status.textContent="Replace Error: "+e.message}
+}
+
+async function inspectProject(){
+ if(!jobId){alert("আগে APK Import করুন");return}
+ const status=document.getElementById("inspectStatus"), box=document.getElementById("inspectResults");
+ status.textContent="Scan চলছে..."; box.innerHTML="";
+ try{
+  const d=await api("/api/"+jobId+"/inspect");
+  status.textContent=d.scanned_text_files+"টি UTF-8 Text ফাইল পরীক্ষা হয়েছে।";
+  const sections=[["API / URL",d.api_urls.map(x=>({path:x}))],["Config files",d.config_files],["Local database files",d.database_files]];
+  sections.forEach(([title,items])=>{
+   const h=document.createElement("h4");h.textContent=title+" ("+items.length+")";box.appendChild(h);
+   if(!items.length){const p=document.createElement("p");p.textContent="কিছু পাওয়া যায়নি";box.appendChild(p);return}
+   items.forEach(item=>{const p=document.createElement("p");p.textContent=item.path+(item.size!==undefined?" — "+item.size+" bytes":"");p.style.overflowWrap="anywhere";box.appendChild(p)})
+  });
+  const note=document.createElement("p");note.className="notice";note.textContent=d.notice;box.appendChild(note);
+ }catch(e){status.textContent="Scan Error: "+e.message}
+}
+
 function renderFiles(list){let box=document.getElementById("files");box.innerHTML="";list.forEach(p=>{let b=document.createElement("button");b.textContent=p;b.onclick=()=>openFile(p);box.appendChild(b)});if(!list.length)box.textContent="কোনো ফাইল পাওয়া যায়নি"}
 function filterFiles(){let q=document.getElementById("fileSearch").value.toLowerCase();renderFiles(allFiles.filter(p=>p.toLowerCase().includes(q)))}
 function isImage(p){return /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(p)}
