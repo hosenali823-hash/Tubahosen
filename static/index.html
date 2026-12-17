@@ -1,141 +1,47 @@
-<!doctype html>
-<html lang="bn">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>APK Control Center</title>
+<!doctype html><html lang="bn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>APK Control Center</title>
 <style>
-*{box-sizing:border-box}
-body{margin:0;padding:18px;background:#101827;color:white;font-family:Arial;max-width:900px;margin:auto}
-header{font-size:24px;font-weight:bold;margin:12px 0 22px}
-.card{background:#1e293b;padding:18px;border-radius:13px;margin-bottom:16px}
-button{background:#2563eb;color:white;border:0;padding:12px 16px;border-radius:8px;margin:8px 6px 0 0;font-size:15px}
-input{width:100%;padding:12px;margin-top:12px}
-textarea{width:100%;min-height:260px;background:#0f172a;color:white;padding:12px;margin-top:12px}
-#status,.notice{color:#fbbf24;white-space:pre-wrap;overflow-wrap:anywhere}
-#files button{display:block;width:100%;text-align:left;background:#334155;margin:6px 0}
-small{color:#cbd5e1}
-.preview{width:100%;height:650px;border:0;border-radius:10px;background:#000}
-@media(max-width:500px){.preview{height:600px}}
-</style>
-</head>
-<body>
-
-<header>📦 APK Control Center</header>
-
-<div class="card">
-<h3>Import APK / Split APK</h3>
-<input type="file" id="apk" accept=".apk,.apks,.xapk">
-<small>সমর্থিত: .apk, .apks, .xapk। ফোন থেকে APK Extract করে নির্বাচন করুন।</small><br>
-<button onclick="uploadAPK()">Upload / Import</button>
-<p id="status">সার্ভার প্রস্তুত</p>
-</div>
-
-<div class="card">
-<h3>App Information</h3>
-<p id="info">কোনো অ্যাপ ইমপোর্ট করা হয়নি।</p>
-<p id="parts"></p>
-<p class="notice" id="notice"></p>
-</div>
-
-<div class="card">
-<h3>📱 Live Android Preview</h3>
-<p>Appetize.io Emulator-এ অ্যাপ চালিয়ে দেখুন।</p>
-<iframe
-class="preview"
-src="https://appetize.io/embed/b_7tkbqg24tkevrdpymszhawfd4a"
-allow="autoplay; fullscreen; clipboard-read; clipboard-write"
-allowfullscreen>
-</iframe>
-<small>এই Preview Appetize.io-তে আপলোড করা অ্যাপ দেখায়। Backend-এ Import করা APK স্বয়ংক্রিয়ভাবে এখানে আপডেট হয় না।</small>
-</div>
-
-<div class="card">
-<h3>Decoded Files</h3>
-<div id="files"></div>
-</div>
-
-<div class="card">
-<h3>Text / XML Editor</h3>
-<p id="filename">কোনো ফাইল নির্বাচন করা হয়নি।</p>
-<textarea id="editor" placeholder="ফাইলের লেখা এখানে দেখাবে"></textarea><br>
-<button onclick="saveFile()">Save File</button>
-<button onclick="buildAPK()">Build APK</button>
-<p class="notice">Split APK/XAPK-এর সম্পূর্ণ rebuild এখনো সমর্থিত নয়।</p>
-</div>
-
+*{box-sizing:border-box}body{margin:0;padding:18px;background:#101827;color:white;font-family:Arial;max-width:900px;margin:auto}header{font-size:24px;font-weight:bold;margin:12px 0 22px}.card{background:#1e293b;padding:18px;border-radius:13px;margin-bottom:16px}button{background:#2563eb;color:white;border:0;padding:12px 16px;border-radius:8px;margin:8px 6px 0 0;font-size:15px}input{width:100%;padding:12px;margin-top:12px}textarea{width:100%;min-height:240px;background:#0f172a;color:white;padding:12px;margin-top:12px}#status,.notice{color:#fbbf24;white-space:pre-wrap;overflow-wrap:anywhere}#files button,.account button{display:block;width:100%;text-align:left;background:#334155;margin:6px 0}small{color:#cbd5e1}.account{border-top:1px solid #475569;padding:10px 0}.danger{background:#b91c1c}
+</style></head><body><header>📦 APK Control Center</header>
+<div class="card"><h3>Import APK / Split APK</h3><input type="file" id="apk" accept=".apk,.apks,.xapk"><small>ফোন থেকে APK Extract করে নির্বাচন করুন।</small><br><button onclick="uploadAPK()">Upload / Import</button><p id="status">সার্ভার প্রস্তুত</p></div>
+<div class="card"><h3>App Information</h3><p id="info">কোনো অ্যাপ ইমপোর্ট করা হয়নি।</p><p id="parts"></p><p class="notice" id="notice"></p></div>
+<div class="card"><h3>🔐 App Login Account Manager</h3><p><small>এখানে তৈরি করা অ্যাকাউন্ট তোমার নিজের Android অ্যাপের Login API দিয়ে ব্যবহার করা যাবে।</small></p>
+<input id="newUser" placeholder="নতুন Username"><input id="newPass" type="password" placeholder="Password (কমপক্ষে ৮ অক্ষর)"><button onclick="createAccount()">Create Account</button><button onclick="loadAccounts()">Refresh Accounts</button><p id="accountStatus" class="notice"></p><div id="accounts"></div>
+<p><b>App Login API:</b> <code>/api/app/login</code></p><p><b>Verify API:</b> <code>/api/app/me</code> (Bearer token দিয়ে)</p></div>
+<div class="card"><h3>🗂️ My Apps — Server Library</h3>
+<p><small>সফলভাবে Rebuild হওয়া APK এখানে সার্ভারে সংরক্ষিত থাকবে।</small></p>
+<button onclick="loadApps()">Refresh My Apps</button><p id="libraryStatus" class="notice"></p><div id="myApps"></div></div>
+<div class="card"><h3>Decoded Files</h3><div id="files"></div></div>
+<div class="card"><h3>Text / XML Editor</h3><p id="filename">কোনো ফাইল নির্বাচন করা হয়নি।</p><textarea id="editor" placeholder="ফাইলের লেখা এখানে দেখাবে"></textarea><br><button onclick="saveFile()">Save File</button><button onclick="buildAPK()">Build APK</button><p class="notice">Split APK/XAPK-এর সম্পূর্ণ rebuild এখনো সমর্থিত নয়।</p></div>
 <script>
 let jobId="",currentPath="";
-
-async function api(url,opt={}){
-let r=await fetch(url,opt);
-if(!r.ok)throw Error(await r.text());
-return r.json();
+async function api(url,opt={}){let r=await fetch(url,opt);if(!r.ok)throw Error(await r.text());return r.json()}
+async function uploadAPK(){let f=document.getElementById("apk").files[0];if(!f){alert("APK/APKS/XAPK নির্বাচন করুন");return}document.getElementById("status").textContent="Import হচ্ছে...";let fd=new FormData();fd.append("file",f);try{let d=await api("/api/upload",{method:"POST",body:fd});jobId=d.job;document.getElementById("status").textContent="Import সফল!";document.getElementById("info").textContent="File: "+d.filename+" | Type: "+d.bundle_type+" | Entries: "+d.entries;document.getElementById("parts").textContent="APK parts: "+d.apk_parts.join(", ");document.getElementById("notice").textContent=d.notice;document.getElementById("editor").value=d.manifest;document.getElementById("filename").textContent="AndroidManifest.xml";currentPath="AndroidManifest.xml";let box=document.getElementById("files");box.innerHTML="";d.files.forEach(p=>{let b=document.createElement("button");b.textContent=p;b.onclick=()=>openFile(p);box.appendChild(b)})}catch(e){document.getElementById("status").textContent="Error: "+e.message}}
+async function openFile(p){try{let d=await api("/api/"+jobId+"/file?path="+encodeURIComponent(p));currentPath=p;document.getElementById("filename").textContent=p;document.getElementById("editor").value=d.content}catch(e){alert(e.message)}}
+async function saveFile(){if(!jobId||!currentPath){alert("আগে ফাইল নির্বাচন করুন");return}try{await api("/api/"+jobId+"/text",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({path:currentPath,content:document.getElementById("editor").value})});alert("File saved!")}catch(e){alert(e.message)}}
+async function buildAPK(){if(!jobId){alert("আগে APK Import করুন");return}try{let d=await api("/api/"+jobId+"/build",{method:"POST"});location.href=d.download}catch(e){alert("Build Error: "+e.message)}}
+async function loadAccounts(){try{let d=await api("/api/accounts");let box=document.getElementById("accounts");box.innerHTML="";d.accounts.forEach(a=>{let div=document.createElement("div");div.className="account";let label=document.createElement("span");label.textContent="Username: "+a.username+" (ID "+a.id+")";let del=document.createElement("button");del.className="danger";del.textContent="Delete";del.onclick=()=>deleteAccount(a.id);div.append(label,del);box.appendChild(div)});document.getElementById("accountStatus").textContent=d.accounts.length+"টি Account";}catch(e){document.getElementById("accountStatus").textContent="Error: "+e.message}}
+async function createAccount(){let username=document.getElementById("newUser").value.trim(),password=document.getElementById("newPass").value;if(!username||!password){alert("Username ও Password দিন");return}try{await api("/api/accounts",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username,password})});document.getElementById("newPass").value="";document.getElementById("accountStatus").textContent="Account তৈরি হয়েছে";loadAccounts()}catch(e){document.getElementById("accountStatus").textContent="Error: "+e.message}}
+async function deleteAccount(id){if(!confirm("এই Account মুছে ফেলবেন?"))return;try{await api("/api/accounts/"+id,{method:"DELETE"});loadAccounts()}catch(e){alert(e.message)}}
+async function loadApps(){
+ try{
+  let d=await api("/api/apps");
+  let box=document.getElementById("myApps");box.innerHTML="";
+  if(!d.apps.length){box.textContent="এখনো কোনো Rebuilt APK সংরক্ষিত হয়নি।";document.getElementById("libraryStatus").textContent="0 apps";return}
+  d.apps.forEach(a=>{
+   let div=document.createElement("div");div.className="account";
+   let info=document.createElement("p");
+   info.textContent=a.filename+" | Package: "+(a.package_name||"অজানা")+" | Version: "+(a.version_name||"অজানা")+" | "+new Date(a.created_at*1000).toLocaleString();
+   let dl=document.createElement("button");dl.textContent="Download APK";dl.onclick=()=>{location.href="/api/apps/"+a.id+"/download"};
+   let del=document.createElement("button");del.className="danger";del.textContent="Delete";del.onclick=()=>deleteApp(a.id);
+   div.append(info,dl,del);box.appendChild(div);
+  });
+  document.getElementById("libraryStatus").textContent=d.apps.length+"টি APK সার্ভারে আছে";
+ }catch(e){document.getElementById("libraryStatus").textContent="Error: "+e.message}
 }
-
-async function uploadAPK(){
-let f=document.getElementById("apk").files[0];
-if(!f){alert("APK/APKS/XAPK নির্বাচন করুন");return}
-document.getElementById("status").textContent="Import হচ্ছে...";
-let fd=new FormData();
-fd.append("file",f);
-
-try{
-let d=await api("/api/upload",{method:"POST",body:fd});
-jobId=d.job;
-document.getElementById("status").textContent="Import সফল!";
-document.getElementById("info").textContent="File: "+d.filename+" | Type: "+d.bundle_type+" | Entries: "+d.entries;
-document.getElementById("parts").textContent="APK parts: "+d.apk_parts.join(", ");
-document.getElementById("notice").textContent=d.notice;
-document.getElementById("editor").value=d.manifest;
-document.getElementById("filename").textContent="AndroidManifest.xml";
-currentPath="AndroidManifest.xml";
-
-let box=document.getElementById("files");
-box.innerHTML="";
-d.files.forEach(p=>{
-let b=document.createElement("button");
-b.textContent=p;
-b.onclick=()=>openFile(p);
-box.appendChild(b);
-});
-}catch(e){
-document.getElementById("status").textContent="Error: "+e.message;
+async function deleteApp(id){
+ if(!confirm("সার্ভার থেকে এই APK মুছে ফেলবেন?"))return;
+ try{await api("/api/apps/"+id,{method:"DELETE"});loadApps()}catch(e){alert(e.message)}
 }
-}
-
-async function openFile(p){
-try{
-let d=await api("/api/"+jobId+"/file?path="+encodeURIComponent(p));
-currentPath=p;
-document.getElementById("filename").textContent=p;
-document.getElementById("editor").value=d.content;
-}catch(e){alert(e.message)}
-}
-
-async function saveFile(){
-if(!jobId||!currentPath){alert("আগে ফাইল নির্বাচন করুন");return}
-try{
-await api("/api/"+jobId+"/text",{
-method:"POST",
-headers:{"Content-Type":"application/json"},
-body:JSON.stringify({
-path:currentPath,
-content:document.getElementById("editor").value
-})
-});
-alert("File saved!");
-}catch(e){alert(e.message)}
-}
-
-async function buildAPK(){
-if(!jobId){alert("আগে APK Import করুন");return}
-try{
-let d=await api("/api/"+jobId+"/build",{method:"POST"});
-location.href=d.download;
-}catch(e){alert("Build Error: "+e.message)}
-}
-</script>
-
-</body>
-</html>
+loadAccounts();
+loadApps();
+</script></body></html>
