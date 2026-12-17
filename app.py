@@ -13,6 +13,11 @@ ROOT.mkdir(parents=True, exist_ok=True)
 DB = ROOT / "accounts.db"
 security = HTTPBasic()
 app = FastAPI(title="APK Control Center")
+
+@app.get("/health")
+def health_check():
+    # Public, non-sensitive uptime check; no account or filesystem details exposed.
+    return {"ok": True, "service": "APK Control Center", "status": "healthy"}
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 def db():
@@ -519,3 +524,26 @@ def replace_server_url(job: str, payload: dict, user: str = Depends(require_logi
     return {"changed_files": changed, "files_changed": len(changed), "replacements": total,
             "backup_created": bool(changed),
             "notice": "শুধু সমর্থিত UTF-8 Text ফাইলে হুবহু URL বদলানো হয়েছে। Native/encrypted/obfuscated code, server API compatibility বা remote database বদলায়নি।"}
+
+
+@app.post("/api/{job}/restore-server-backup")
+def restore_server_backup(job: str, user: str = Depends(require_login)):
+    decoded = ROOT / job / "decoded"
+    backup_root = ROOT / job / "server-replace-backups"
+    if not decoded.is_dir():
+        raise HTTPException(404, "Imported project পাওয়া যায়নি")
+    if not backup_root.is_dir():
+        raise HTTPException(404, "কোনো Server URL backup পাওয়া যায়নি")
+    restored = []
+    for backup in backup_root.rglob("*"):
+        if not backup.is_file():
+            continue
+        rel = backup.relative_to(backup_root)
+        target = (decoded / rel).resolve()
+        if decoded.resolve() not in target.parents:
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(backup, target)
+        restored.append(str(rel).replace("\\", "/"))
+    return {"ok": True, "files_restored": len(restored), "restored_files": restored,
+            "message": "Backup থেকে আগের ফাইলগুলো ফিরিয়ে দেওয়া হয়েছে।"}
