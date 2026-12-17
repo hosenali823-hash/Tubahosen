@@ -231,7 +231,7 @@ async def upload(file: UploadFile = File(...), user: str = Depends(require_login
     files = [str(p.relative_to(decoded)) for p in decoded.rglob("*") if p.is_file()][:3000]
     return {"job": job, "filename": name, "bundle_type": kind, "apk_parts": candidates,
             "entries": len(entries), "manifest": manifest.read_text(errors="replace") if manifest.exists() else "",
-            "files": files, "notice": "Account Manager যুক্ত হয়েছে। Split bundle-এর সম্পূর্ণ rebuild এখনো যুক্ত হয়নি; শুধু নির্বাচিত base APK decode হয়েছে।"}
+            "files": files, "notice": ("Single APK: Text Editor, Image/Asset Replace এবং Rebuild সুবিধা প্রস্তুত।" if ext == ".apk" else "Split APK/XAPK: ফাইল দেখা ও নির্বাচিত base APK decode করা হয়েছে; সম্পূর্ণ split rebuild সমর্থিত নয়।") }
 
 @app.get("/api/apps")
 def list_rebuilt_apps(user: str = Depends(require_login)):
@@ -264,8 +264,22 @@ def delete_library_app(app_id: int, user: str = Depends(require_login)):
         pass
     return {"ok": True}
 
-TEXT_EXTENSIONS = {".xml", ".txt", ".json", ".html", ".htm", ".css", ".js", ".smali", ".properties", ".yml", ".yaml", ".gradle", ".cfg", ".ini", ".md", ".csv", ".xml.orig"}
-IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".9.png"}
+TEXT_EXTENSIONS = {".xml", ".txt", ".json", ".html", ".htm", ".css", ".js", ".smali", ".properties", ".yml", ".yaml", ".gradle", ".cfg", ".ini", ".md", ".csv"}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg"}
+
+def is_valid_text_file(target: Path) -> bool:
+    # Extension allow-list plus strict UTF-8 and NUL-byte checks prevents binary data
+    # (including compiled resources and DEX files) from being treated as editable text.
+    if target.suffix.lower() not in TEXT_EXTENSIONS or target.name.lower().endswith(".9.png"):
+        return False
+    try:
+        data = target.read_bytes()
+        if len(data) > 2_000_000 or b"\x00" in data:
+            return False
+        data.decode("utf-8")
+        return True
+    except (OSError, UnicodeDecodeError):
+        return False
 
 def decoded_target(job: str, path: str):
     decoded = (ROOT / job / "decoded").resolve()
@@ -279,9 +293,9 @@ def read_file(job: str, path: str, user: str = Depends(require_login)):
     target = decoded_target(job, path)
     if target.stat().st_size > 2_000_000:
         raise HTTPException(413, "ফাইলটি ২ MB-এর বেশি; Download বা Replace ব্যবহার করুন")
-    if target.suffix.lower() not in TEXT_EXTENSIONS and not target.name.endswith(".9.png"):
-        raise HTTPException(415, "এটি Text ফাইল নয়। Preview/Download অথবা Replace ব্যবহার করুন।")
-    return {"path": path, "content": target.read_text(errors="replace"), "size": target.stat().st_size}
+    if not is_valid_text_file(target):
+        raise HTTPException(415, "এটি সম্পাদনাযোগ্য Text ফাইল নয়। Binary ফাইল Text হিসেবে খোলা যাবে না; Download বা Replace ব্যবহার করুন।")
+    return {"path": path, "content": target.read_text(encoding="utf-8"), "size": target.stat().st_size}
 
 @app.get("/api/{job}/raw")
 def raw_file(job: str, path: str, user: str = Depends(require_login)):
@@ -306,9 +320,12 @@ async def save_text(job: str, payload: dict, user: str = Depends(require_login))
         raise HTTPException(404, "File not found")
     if target.stat().st_size > 2_000_000:
         raise HTTPException(413, "File too large")
-    if target.suffix.lower() not in TEXT_EXTENSIONS:
-        raise HTTPException(415, "এটি Text ফাইল নয়; Replace ব্যবহার করুন।")
-    target.write_text(str(payload.get("content", "")), encoding="utf-8")
+    if not is_valid_text_file(target):
+        raise HTTPException(415, "এটি সম্পাদনাযোগ্য Text ফাইল নয়; Replace ব্যবহার করুন।")
+    content = str(payload.get("content", ""))
+    if "\x00" in content:
+        raise HTTPException(400, "Text-এ NUL byte থাকতে পারবে না।")
+    target.write_text(content, encoding="utf-8")
     return {"ok": True}
 
 @app.post("/api/{job}/build")
