@@ -1,0 +1,30 @@
+<!doctype html><html lang="bn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<meta name="theme-color" content="#101a2b"><title>APK Control Center</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b1220;color:#edf3fc;font:15px system-ui,sans-serif}
+header{position:sticky;top:0;z-index:2;background:#101a2b;border-bottom:1px solid #293951;padding:14px 16px}
+h1{font-size:19px;margin:0}small,.muted{color:#9aabc2}main{max-width:1000px;margin:auto;padding:14px}
+.panel{background:#121d30;border:1px solid #293951;border-radius:14px;padding:15px;margin-bottom:14px}
+button{border:0;border-radius:10px;padding:13px 15px;background:#2867c7;color:white;font-weight:600;font-size:15px;min-height:46px}
+button.secondary{background:#1b2a42;border:1px solid #344965}input,textarea{width:100%;border:1px solid #344965;background:#091321;color:#eff5ff;border-radius:9px;padding:12px;font-size:16px}
+textarea{min-height:260px;font:13px ui-monospace,monospace}.actions{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:10px}
+.files{max-height:45vh;overflow:auto}.file{display:block;color:#b9d5ff;padding:10px 4px;border-bottom:1px solid #26364d;overflow-wrap:anywhere}
+#status{white-space:pre-wrap;color:#ffd28b;font-size:14px}.hidden{display:none}.tabbar{display:flex;gap:8px;overflow:auto;margin:12px 0}.tabbar button{white-space:nowrap}
+@media(min-width:760px){main{padding:24px}.layout{display:grid;grid-template-columns:300px 1fr;gap:14px}.panel{margin-bottom:0}}
+</style></head><body>
+<header><h1>◈ APK CONTROL CENTER</h1><small>Mobile Web Dashboard · ফোন থেকেই ব্যবহার করুন</small></header>
+<main><section class="panel"><b>১. APK আপলোড</b><p class="muted">ফোনের Files/Downloads থেকে নিজের বা অনুমতিপ্রাপ্ত APK বেছে নিন।</p>
+<input type="file" id="apk" accept=".apk,application/vnd.android.package-archive">
+<div class="actions"><button onclick="upload()">Upload & Analyze</button><button class="secondary" onclick="build()">Build APK</button></div><p id="status">প্রথমে APK নির্বাচন করুন।</p></section>
+<div class="layout"><section class="panel"><b>Project Files</b><p class="muted" id="project">কোনো APK নেই</p><div class="files" id="files"></div></section>
+<section class="panel"><div class="tabbar"><button class="secondary" onclick="tab('editor')">Text Editor</button><button class="secondary" onclick="tab('manifest')">Manifest</button></div>
+<div id="editorPane"><b>Selected file</b><input id="path" readonly placeholder="ফাইল নির্বাচন করুন"><p><textarea id="editor" placeholder="XML বা text ফাইল এখানে সম্পাদনা করুন"></textarea></p><button onclick="saveText()">Save changes</button></div>
+<div id="manifestPane" class="hidden"><b>Android Manifest</b><textarea id="manifest" readonly></textarea></div></section></div></main>
+<script>
+let job=null;const status=t=>document.getElementById('status').textContent=t;
+function tab(t){document.getElementById('editorPane').classList.toggle('hidden',t!=='editor');document.getElementById('manifestPane').classList.toggle('hidden',t!=='manifest')}
+async function upload(){let f=document.getElementById('apk').files[0];if(!f)return status('APK ফাইল নির্বাচন করুন।');status('আপলোড ও বিশ্লেষণ চলছে…');let d=new FormData();d.append('file',f);try{let r=await fetch('/api/upload',{method:'POST',body:d}),j=await r.json();if(!r.ok)throw Error(j.detail||'Upload failed');job=j.job;document.getElementById('project').textContent=f.name+' · '+j.entries+' entries';document.getElementById('manifest').value=j.manifest;let box=document.getElementById('files');box.innerHTML='';j.files.forEach(p=>{let a=document.createElement('a');a.className='file';a.textContent=p;a.onclick=()=>openFile(p);box.appendChild(a)});status('বিশ্লেষণ শেষ। '+j.files.length+'টি ফাইল তালিকাভুক্ত।')}catch(e){status('সমস্যা: '+e.message)}}
+async function openFile(p){let r=await fetch(`/api/${job}/file?path=${encodeURIComponent(p)}`),j=await r.json();if(!r.ok)return status(j.detail);document.getElementById('path').value=p;document.getElementById('editor').value=j.content;tab('editor')}
+async function saveText(){let p=document.getElementById('path').value;if(!p)return;let r=await fetch(`/api/${job}/text`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:p,content:document.getElementById('editor').value})}),j=await r.json();status(r.ok?'পরিবর্তন সংরক্ষিত।':j.detail)}
+async function build(){if(!job)return status('আগে APK আপলোড করুন।');status('Rebuild ও sign চলছে…');try{let r=await fetch(`/api/${job}/build`,{method:'POST'}),j=await r.json();if(!r.ok)throw Error(j.detail);location.href=j.download}catch(e){status('Build error: '+e.message)}}
+</script></body></html>

@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: apk-control-center
+    runtime: docker
+    plan: starter
+    healthCheckPath: /
+    disk:
+      name: apk-work
+      mountPath: /app/work
+      sizeGB: 10
+    envVars:
+      - key: APK_DASHBOARD_PASSWORD
+        generateValue: true
+      - key: DASHBOARD_USER
+        value: admin
+      - key: WORK_DIR
+        value: /app/work
