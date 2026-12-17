@@ -127,13 +127,25 @@ class NewAppInput(BaseModel):
 
 @app.get("/api/build-status")
 def build_status(user: str = Depends(require_login)):
-    tools = {name: shutil.which(name) is not None for name in ("java", "apktool", "aapt", "apksigner")}
+    # Report actual executable availability; aapt is useful for metadata but is
+    # not a hard prerequisite for apktool + apksigner signing.
+    tools = {name: shutil.which(name) is not None
+             for name in ("java", "apktool", "aapt", "apksigner", "keytool")}
     env_keystore = Path(os.getenv("APK_KEYSTORE", "/opt/keys/release.jks"))
     uploaded = any(KEYSTORE_DIR.glob("uploaded-signing-key.*"))
-    configured = uploaded or bool(os.getenv("APK_KEY_ALIAS") and os.getenv("APK_KEY_PASSWORD") and env_keystore.is_file())
-    return {"tools": tools, "keystore_configured": configured, "uploaded_keystore": uploaded,
-            "ready": all(tools.values()) and configured,
-            "message": "Build environment প্রস্তুত" if all(tools.values()) and configured else "APK Build-এর জন্য Java, apktool, aapt, apksigner এবং একটি Keystore প্রয়োজন।"}
+    configured = uploaded or (env_keystore.is_file() and bool(os.getenv("APK_KEY_ALIAS")))
+    required = all(tools[name] for name in ("java", "apktool", "apksigner"))
+    ready = required and configured
+    missing = [name for name in ("java", "apktool", "apksigner") if not tools[name]]
+    if missing:
+        message = "Build tool অনুপস্থিত: " + ", ".join(missing)
+    elif not configured:
+        message = "Build tool পাওয়া গেছে; এখন Keystore Upload/Generate ও Alias/Password প্রয়োজন।"
+    else:
+        message = "Build ও Sign-এর প্রয়োজনীয় টুল এবং Keystore পাওয়া গেছে।"
+    return {"tools": tools, "keystore_configured": configured,
+            "uploaded_keystore": uploaded, "ready": ready,
+            "can_generate_keystore": tools["keytool"], "message": message}
 
 @app.post("/api/keystore/generate")
 def generate_keystore(alias_input: str = Form(...), password_input: str = Form(...), user: str = Depends(require_login)):
@@ -573,34 +585,56 @@ async def save_text(job: str, payload: dict, user: str = Depends(require_login))
 def build(job: str, alias_input: str = Form(""), store_password_input: str = Form(""),
          key_password_input: str = Form(""), user: str = Depends(require_login)):
     folder, decoded = ROOT / job, ROOT / job / "decoded"
-    if not decoded.exists():
-        raise HTTPException(404, "Unknown project")
+    if not decoded.is_dir():
+        raise HTTPException(404, "Unknown project — আগে New App তৈরি অথবা APK Import করুন।")
     if (folder / "upload.apks").exists() or (folder / "upload.xapk").exists():
-        raise HTTPException(501, "Split APK/XAPK-এর সম্পূর্ণ rebuild এখনো সমর্থিত নয়।")
-    unsigned = folder / "rebuilt-unsigned.apk"
-    run(["apktool", "b", str(decoded), "-o", str(unsigned)])
-    uploaded = list(KEYSTORE_DIR.glob("uploaded-signing-key.*"))
-    keystore = uploaded[0] if uploaded else Path(os.getenv("APK_KEYSTORE", "/opt/keys/release.jks"))
+        raise HTTPException(501, "Split APK/XAPK-এর সম্পূর্ণ rebuild এখনো সমর্থিত নয়। Single APK ব্যবহার করুন।")
+
+    # Validate prerequisites BEFORE spending time rebuilding the APK.
+    missing = [name for name in ("java", "apktool", "apksigner") if not shutil.which(name)]
+    if missing:
+        raise HTTPException(503, "সার্ভারে প্রয়োজনীয় Build tool নেই: " + ", ".join(missing) +
+                            ". Render environment-এ এগুলো ইনস্টল করতে হবে।")
+
+    uploaded = sorted(KEYSTORE_DIR.glob("uploaded-signing-key.*"))
+    env_keystore = Path(os.getenv("APK_KEYSTORE", "/opt/keys/release.jks"))
+    keystore = uploaded[0] if uploaded else env_keystore
     alias = alias_input.strip() or os.getenv("APK_KEY_ALIAS", "")
     store_password = store_password_input or os.getenv("APK_STORE_PASSWORD") or os.getenv("APK_KEY_PASSWORD", "")
     key_password = key_password_input or os.getenv("APK_KEY_PASSWORD", "") or store_password
     if not keystore.is_file():
-        raise HTTPException(400, "আগে Existing Keystore Upload করুন অথবা Render-এ APK_KEYSTORE সেট করুন।")
+        raise HTTPException(400, "Keystore পাওয়া যায়নি। Existing Keystore Upload করুন অথবা নতুন Keystore Generate করুন।")
     if not alias or not store_password:
         raise HTTPException(400, "Keystore Alias এবং Store Password দিন। Key Password আলাদা হলে সেটিও দিন।")
+
+    unsigned = folder / "rebuilt-unsigned.apk"
     signed = folder / "rebuilt-signed.apk"
-    child_env = os.environ.copy()
-    child_env["APK_KS_STORE_PASS"] = store_password
-    child_env["APK_KS_KEY_PASS"] = key_password
-    cmd = ["apksigner", "sign", "--ks", str(keystore), "--ks-key-alias", alias,
-           "--ks-pass", "env:APK_KS_STORE_PASS", "--key-pass", "env:APK_KS_KEY_PASS",
-           "--out", str(signed), str(unsigned)]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=child_env)
-    child_env.pop("APK_KS_STORE_PASS", None); child_env.pop("APK_KS_KEY_PASS", None)
-    if proc.returncode:
-        message = (proc.stderr or proc.stdout or "APK signing failed")[-3000:]
-        raise HTTPException(400, "APK Sign ব্যর্থ। Alias/Password/Keystore যাচাই করুন। বিস্তারিত: " + message)
-    # Keep a server-side copy of every successful rebuild.
+    for old_output in (unsigned, signed):
+        try:
+            old_output.unlink(missing_ok=True)
+        except OSError:
+            pass
+    try:
+        run([shutil.which("apktool"), "b", str(decoded), "-o", str(unsigned)])
+        if not unsigned.is_file() or unsigned.stat().st_size == 0:
+            raise HTTPException(400, "apktool কোনো APK তৈরি করেনি। Build log পরীক্ষা করুন।")
+        child_env = os.environ.copy()
+        child_env["APK_KS_STORE_PASS"] = store_password
+        child_env["APK_KS_KEY_PASS"] = key_password
+        cmd = [shutil.which("apksigner"), "sign", "--ks", str(keystore),
+               "--ks-key-alias", alias, "--ks-pass", "env:APK_KS_STORE_PASS",
+               "--key-pass", "env:APK_KS_KEY_PASS", "--out", str(signed), str(unsigned)]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=child_env)
+        child_env.pop("APK_KS_STORE_PASS", None)
+        child_env.pop("APK_KS_KEY_PASS", None)
+        if proc.returncode:
+            message = (proc.stderr or proc.stdout or "APK signing failed")[-3000:]
+            raise HTTPException(400, "APK Sign ব্যর্থ। Alias/Password/Keystore যাচাই করুন। বিস্তারিত: " + message)
+        if not signed.is_file() or signed.stat().st_size == 0:
+            raise HTTPException(400, "Signing শেষ হলেও signed APK পাওয়া যায়নি।")
+    except subprocess.TimeoutExpired:
+        raise HTTPException(408, "Build/Sign করতে ৫ মিনিটের বেশি সময় লেগেছে; কাজ বন্ধ করা হয়েছে।")
+
     package_name, version_name = apk_metadata(signed)
     stored_name = f"{job}-rebuilt.apk"
     stored_path = LIBRARY / stored_name
@@ -609,7 +643,7 @@ def build(job: str, alias_input: str = Form(""), store_password_input: str = For
         con.execute("""INSERT INTO rebuilt_apps(filename,package_name,version_name,file_path,created_at)
                        VALUES(?,?,?,?,?)""",
                     (stored_name, package_name, version_name, str(stored_path), int(time.time())))
-    return {"download": f"/api/{job}/download", "saved_to_library": True,
+    return {"ok": True, "download": f"/api/{job}/download", "saved_to_library": True,
             "library_filename": stored_name, "package_name": package_name,
             "version_name": version_name}
 
