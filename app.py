@@ -1,7 +1,7 @@
 import os, shutil, subprocess, uuid, zipfile, secrets, sqlite3, hashlib, hmac, time, re, xml.etree.ElementTree as ET
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlparse
-from fastapi import FastAPI, UploadFile, File, HTTPException, Depends
+from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, Form
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
@@ -58,6 +58,14 @@ def check_password(password, stored):
 
 LIBRARY = ROOT / "app-library"
 LIBRARY.mkdir(parents=True, exist_ok=True)
+# Uploaded signing keys are kept outside the public/static folders.
+KEYSTORE_DIR = ROOT / ".private-keystore"
+KEYSTORE_DIR.mkdir(parents=True, exist_ok=True)
+try:
+    KEYSTORE_DIR.chmod(0o700)
+except OSError:
+    pass
+UPLOADED_KEYSTORE = KEYSTORE_DIR / "uploaded-signing-key"
 
 def apk_metadata(apk_path):
     package_name, version_name = "", ""
@@ -120,11 +128,33 @@ class NewAppInput(BaseModel):
 @app.get("/api/build-status")
 def build_status(user: str = Depends(require_login)):
     tools = {name: shutil.which(name) is not None for name in ("java", "apktool", "aapt", "apksigner")}
-    keystore = Path(os.getenv("APK_KEYSTORE", "/opt/keys/release.jks"))
-    configured = bool(os.getenv("APK_KEY_ALIAS") and os.getenv("APK_KEY_PASSWORD") and keystore.is_file())
-    return {"tools": tools, "keystore_configured": configured,
+    env_keystore = Path(os.getenv("APK_KEYSTORE", "/opt/keys/release.jks"))
+    uploaded = any(KEYSTORE_DIR.glob("uploaded-signing-key.*"))
+    configured = uploaded or bool(os.getenv("APK_KEY_ALIAS") and os.getenv("APK_KEY_PASSWORD") and env_keystore.is_file())
+    return {"tools": tools, "keystore_configured": configured, "uploaded_keystore": uploaded,
             "ready": all(tools.values()) and configured,
-            "message": "Build environment প্রস্তুত" if all(tools.values()) and configured else "APK Build-এর জন্য apktool, aapt, apksigner, Java এবং Keystore environment variable সেট করতে হবে।"}
+            "message": "Build environment প্রস্তুত" if all(tools.values()) and configured else "APK Build-এর জন্য Java, apktool, aapt, apksigner এবং একটি Keystore প্রয়োজন।"}
+
+@app.post("/api/keystore/upload")
+def upload_keystore(file: UploadFile = File(...), user: str = Depends(require_login)):
+    name = (file.filename or "").lower()
+    suffix = Path(name).suffix
+    if suffix not in (".jks", ".keystore", ".p12", ".pfx"):
+        raise HTTPException(400, "শুধু .jks, .keystore, .p12 অথবা .pfx ফাইল দিন")
+    data = file.file.read(20 * 1024 * 1024 + 1)
+    if not data or len(data) > 20 * 1024 * 1024:
+        raise HTTPException(413, "Keystore ফাইল খালি অথবা 20 MB-এর বেশি")
+    # Basic container signature check: JKS magic or ASN.1 DER sequence for PKCS12.
+    if not (data.startswith(bytes.fromhex("feedfeed")) or data.startswith(b"0")):
+        raise HTTPException(400, "ফাইলটি JKS/PKCS12 Keystore বলে মনে হচ্ছে না")
+    for old_file in KEYSTORE_DIR.glob("uploaded-signing-key.*"):
+        try: old_file.unlink()
+        except OSError: pass
+    target = KEYSTORE_DIR / ("uploaded-signing-key" + suffix)
+    target.write_bytes(data)
+    try: target.chmod(0o600)
+    except OSError: pass
+    return {"ok": True, "filename": Path(file.filename).name, "message": "Keystore সার্ভারে Private Folder-এ আপলোড হয়েছে। Password সংরক্ষণ করা হয়নি; Sign করার সময় দিতে হবে।"}
 
 @app.post("/api/create-app")
 def create_new_app(payload: NewAppInput, user: str = Depends(require_login)):
@@ -505,7 +535,8 @@ async def save_text(job: str, payload: dict, user: str = Depends(require_login))
     return {"ok": True}
 
 @app.post("/api/{job}/build")
-def build(job: str, user: str = Depends(require_login)):
+def build(job: str, alias_input: str = Form(""), store_password_input: str = Form(""),
+         key_password_input: str = Form(""), user: str = Depends(require_login)):
     folder, decoded = ROOT / job, ROOT / job / "decoded"
     if not decoded.exists():
         raise HTTPException(404, "Unknown project")
@@ -513,18 +544,28 @@ def build(job: str, user: str = Depends(require_login)):
         raise HTTPException(501, "Split APK/XAPK-এর সম্পূর্ণ rebuild এখনো সমর্থিত নয়।")
     unsigned = folder / "rebuilt-unsigned.apk"
     run(["apktool", "b", str(decoded), "-o", str(unsigned)])
-    keystore = Path(os.getenv("APK_KEYSTORE", "/opt/keys/release.jks"))
-    if not keystore.exists():
-        raise HTTPException(500, "Keystore কনফিগার করা হয়নি।")
-    alias, password = os.getenv("APK_KEY_ALIAS", ""), os.getenv("APK_KEY_PASSWORD", "")
-    if not alias or not password:
-        raise HTTPException(500, "Signing alias/password কনফিগার করা হয়নি।")
+    uploaded = list(KEYSTORE_DIR.glob("uploaded-signing-key.*"))
+    keystore = uploaded[0] if uploaded else Path(os.getenv("APK_KEYSTORE", "/opt/keys/release.jks"))
+    alias = alias_input.strip() or os.getenv("APK_KEY_ALIAS", "")
+    store_password = store_password_input or os.getenv("APK_STORE_PASSWORD") or os.getenv("APK_KEY_PASSWORD", "")
+    key_password = key_password_input or os.getenv("APK_KEY_PASSWORD", "") or store_password
+    if not keystore.is_file():
+        raise HTTPException(400, "আগে Existing Keystore Upload করুন অথবা Render-এ APK_KEYSTORE সেট করুন।")
+    if not alias or not store_password:
+        raise HTTPException(400, "Keystore Alias এবং Store Password দিন। Key Password আলাদা হলে সেটিও দিন।")
     signed = folder / "rebuilt-signed.apk"
-    run(["apksigner", "sign", "--ks", str(keystore), "--ks-key-alias", alias,
-         "--ks-pass", f"pass:{password}", "--key-pass", f"pass:{password}",
-         "--out", str(signed), str(unsigned)])
+    child_env = os.environ.copy()
+    child_env["APK_KS_STORE_PASS"] = store_password
+    child_env["APK_KS_KEY_PASS"] = key_password
+    cmd = ["apksigner", "sign", "--ks", str(keystore), "--ks-key-alias", alias,
+           "--ks-pass", "env:APK_KS_STORE_PASS", "--key-pass", "env:APK_KS_KEY_PASS",
+           "--out", str(signed), str(unsigned)]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=child_env)
+    child_env.pop("APK_KS_STORE_PASS", None); child_env.pop("APK_KS_KEY_PASS", None)
+    if proc.returncode:
+        message = (proc.stderr or proc.stdout or "APK signing failed")[-3000:]
+        raise HTTPException(400, "APK Sign ব্যর্থ। Alias/Password/Keystore যাচাই করুন। বিস্তারিত: " + message)
     # Keep a server-side copy of every successful rebuild.
-    original_name = (folder / "upload.apk").name
     package_name, version_name = apk_metadata(signed)
     stored_name = f"{job}-rebuilt.apk"
     stored_path = LIBRARY / stored_name
