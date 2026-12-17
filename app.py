@@ -135,6 +135,41 @@ def build_status(user: str = Depends(require_login)):
             "ready": all(tools.values()) and configured,
             "message": "Build environment প্রস্তুত" if all(tools.values()) and configured else "APK Build-এর জন্য Java, apktool, aapt, apksigner এবং একটি Keystore প্রয়োজন।"}
 
+@app.post("/api/keystore/generate")
+def generate_keystore(alias_input: str = Form(...), password_input: str = Form(...), user: str = Depends(require_login)):
+    alias = alias_input.strip()
+    password = password_input
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,40}", alias):
+        raise HTTPException(400, "Alias 1-40 অক্ষরের ইংরেজি অক্ষর, সংখ্যা, dot, underscore বা hyphen হতে হবে")
+    if len(password) < 12:
+        raise HTTPException(400, "নিরাপত্তার জন্য Password কমপক্ষে 12 অক্ষরের দিন")
+    keytool = shutil.which("keytool")
+    if not keytool:
+        raise HTTPException(503, "সার্ভারে Java keytool নেই। Render build environment-এ JDK/keytool যোগ করতে হবে।")
+    target = KEYSTORE_DIR / "uploaded-signing-key.jks"
+    if target.exists():
+        raise HTTPException(409, "একটি Keystore ইতিমধ্যে আছে। আগে সেটি ব্যাকআপ নিন/সরান; নতুনটি তৈরি করা হয়নি।")
+    cmd = [keytool, "-genkeypair", "-v", "-keystore", str(target), "-storetype", "JKS",
+           "-storepass", password, "-keypass", password, "-alias", alias,
+           "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000",
+           "-dname", "CN=APK Control Center, OU=Apps, O=Personal, L=Unknown, ST=Unknown, C=US"]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    if proc.returncode:
+        try: target.unlink()
+        except OSError: pass
+        raise HTTPException(400, (proc.stderr or proc.stdout or "Keystore তৈরি হয়নি")[-2000:])
+    try: target.chmod(0o600)
+    except OSError: pass
+    return {"ok": True, "filename": target.name, "alias": alias,
+            "message": "নতুন Keystore তৈরি হয়েছে। একই Password Store ও Key Password হিসেবে ব্যবহার হবে। এখনই ফাইলটি Download করে নিরাপদে ব্যাকআপ রাখুন।"}
+
+@app.get("/api/keystore/download")
+def download_keystore(user: str = Depends(require_login)):
+    target = KEYSTORE_DIR / "uploaded-signing-key.jks"
+    if not target.is_file():
+        raise HTTPException(404, "Generated Keystore পাওয়া যায়নি")
+    return FileResponse(target, filename="release-signing-key.jks", media_type="application/octet-stream")
+
 @app.post("/api/keystore/upload")
 def upload_keystore(file: UploadFile = File(...), user: str = Depends(require_login)):
     name = (file.filename or "").lower()
